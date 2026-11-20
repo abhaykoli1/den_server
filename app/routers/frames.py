@@ -124,6 +124,7 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
                         include_old_due=bool(frame.get("oldDueIncluded", frame.get("oldDueAmount", 0) > 0)))
 
     # 4) apply new settlements
+    loyalty_by_member = {}
     for line in calc["settlements"]:
         mid = line.get("memberId")
         if not mid:
@@ -135,6 +136,11 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
             ops["dueAmount"] = money(line["duePart"])
         if line["passPart"]:
             ops["passFramesLeft"] = -1
+        if line.get("cashPart", 0) > 0:
+            reward_points = int(float(line["cashPart"]) // 10)
+            if reward_points:
+                ops["loyaltyPoints"] = reward_points
+                loyalty_by_member[mid] = reward_points
         if ops:
             await db.members.update_one({"id": mid, "clubId": club["id"]}, {"$inc": ops})
     # old dues harvested afresh from the corrected cash pool
@@ -143,6 +149,11 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
             if paid_now > 0:
                 await db.members.update_one({"id": mid, "clubId": club["id"]},
                                             {"$inc": {"dueAmount": money(-paid_now)}})
+                points = int(float(paid_now) // 10)
+                if points:
+                    await db.members.update_one({"id": mid, "clubId": club["id"]},
+                                                {"$inc": {"loyaltyPoints": points}})
+                    loyalty_by_member[mid] = loyalty_by_member.get(mid, 0) + points
         await db.members.update_many({"clubId": club["id"], "dueAmount": {"$lt": 0}},
                                      {"$set": {"dueAmount": 0}})
     winner_credits = []
@@ -190,6 +201,7 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
         "gloves": calc["gloves"], "frameAmount": calc["frameAmount"],
         "settlements": calc["settlements"], "passApplied": calc["passApplied"],
         "winnerCredits": winner_credits, "advanceUsed": calc["advanceUsed"],
+        "loyaltyPointsByMember": loyalty_by_member,
         "cashCollected": calc["collectedNow"],
         "oldDueNow": calc.get("oldDueNow", 0),
         "oldDueIncluded": calc.get("oldDueIncluded", False),

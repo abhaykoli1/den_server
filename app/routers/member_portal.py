@@ -28,7 +28,7 @@ from ..portal import (catalog, club_tournaments, due_breakdown, frame_stats,
                       my_frames, my_requests, plan_view, public_club, public_item,
                       sold_counts, wallet_ledger, bill_view, item_kind)
 from ..services import grant_plan, payment_log, write_log
-from ..util import IST, fmt, iso, money, now_iso, now_utc, uid
+from ..util import IST, fmt, iso, money, now_iso, now_utc, today_ist, uid
 from .bookings import (BookingIn, CLOSE_HOUR, CLOSE_MIN, MAX_DAYS_AHEAD, OPEN_HOUR,
                        cancel_booking as _cancel_booking,
                        create_booking as _create_booking, _sweep)
@@ -78,6 +78,8 @@ class JoinIn(In):
 class ProfileIn(In):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     phone: Optional[str] = Field(default=None, max_length=20)
+    birthday: Optional[str] = Field(default=None, max_length=10)
+    whatsappMarketingOptIn: Optional[bool] = None
 
 
 class SwitchClubIn(In):
@@ -86,6 +88,17 @@ class SwitchClubIn(In):
 
 class SeenIn(In):
     at: Optional[str] = None
+
+
+class WaitlistIn(In):
+    tableId: str
+    date: str
+    start: str
+    end: str
+
+
+class TransactionIssueIn(In):
+    reason: str = Field(min_length=5, max_length=300)
 
 
 @router.get("/payment-details")
@@ -162,6 +175,62 @@ async def tables(user: dict = Depends(current_user)):
     db, member, club = await member_context(user)
     return {"tables": await live_tables(db, club, member["id"]), "serverNow": now_iso(),
             "isOpen": public_club(club)["isOpen"]}
+
+
+@router.get("/loyalty")
+async def loyalty(user: dict = Depends(current_user)):
+    _db, member, club = await member_context(user)
+    points = int(member.get("loyaltyPoints") or 0)
+    return {"points": points, "clubName": club.get("name", "Club"),
+            "earnRule": "Earn 1 point for every ₹10 paid by cash, UPI or card. Wallet spend does not earn points.",
+            "nextRewardAt": ((points // 100) + 1) * 100,
+            "pointsToNextReward": 100 - points % 100}
+
+
+@router.get("/waitlist")
+async def my_waitlist(user: dict = Depends(current_user)):
+    db, member, club = await member_context(user)
+    rows = await db.table_waitlist.find({"clubId": club["id"], "memberId": member["id"]}).to_list(100)
+    rows.sort(key=lambda row: row.get("createdAt", ""), reverse=True)
+    notice = member.get("lastWaitlistNotice")
+    return {"entries": [_clean(row) for row in rows], "notice": notice}
+
+
+@router.post("/waitlist", status_code=201)
+async def join_waitlist(payload: WaitlistIn, user: dict = Depends(current_user)):
+    db, member, club = await member_context(user)
+    table = await db.tables.find_one({"id": payload.tableId, "clubId": club["id"], "active": {"$ne": False}})
+    if not table:
+        raise HTTPException(404, "Table not found")
+    # Reuse the booking slot parser/rules so waitlist requests stay on valid half-hour slots.
+    from .bookings import _parse_slot
+    start = _parse_slot(payload.date, payload.start)
+    end = _parse_slot(payload.date, payload.end)
+    if end <= start or (end - start).total_seconds() / 60 > 240:
+        raise HTTPException(400, "Choose a valid slot up to 4 hours")
+    if start.hour < OPEN_HOUR or (end.hour, end.minute) > (CLOSE_HOUR, CLOSE_MIN):
+        raise HTTPException(400, "Waitlist slots run between 08:00 and 23:30")
+    if start.astimezone(timezone.utc) <= now_utc() or (start.date() - now_utc().astimezone(IST).date()).days > MAX_DAYS_AHEAD:
+        raise HTTPException(400, "Choose a future slot within the next two weeks")
+    start_iso, end_iso = iso(start.astimezone(timezone.utc)), iso(end.astimezone(timezone.utc))
+    busy_rows = await db.bookings.find({"clubId": club["id"], "tableId": table["id"],
+                                        "status": "upcoming"}).to_list(500)
+    if not any(row.get("startAt", "") < end_iso and row.get("endAt", "") > start_iso for row in busy_rows):
+        raise HTTPException(409, "That slot is not currently booked. Try booking it directly.")
+    existing = await db.table_waitlist.find_one({
+        "clubId": club["id"], "memberId": member["id"], "tableId": table["id"],
+        "dateIST": payload.date, "startIST": payload.start, "status": {"$in": ["waiting", "slot_open"]},
+    })
+    if existing:
+        raise HTTPException(409, "You are already on the waitlist for this slot")
+    row = {"id": uid("wait"), "clubId": club["id"], "memberId": member["id"],
+           "memberName": member.get("name", "Member"), "tableId": table["id"],
+           "tableName": table.get("name", "Table"), "dateIST": payload.date,
+           "startIST": payload.start, "endIST": payload.end,
+           "status": "waiting", "createdAt": now_iso()}
+    await db.table_waitlist.insert_one(row)
+    row.pop("_id", None)
+    return {"entry": row, "message": "You're on the list. Check Bookings for slot updates."}
 
 
 # ---------------------------------------------------------------- catalogue
@@ -296,8 +365,12 @@ async def create_order(payload: OrderIn, user: dict = Depends(current_user)):
 
     now = now_iso()
     deliver = f"Table · {table_name}" if table_name else "Counter pickup"
+    bill_id = uid("order")
     bill = {
-        "id": uid("order"), "clubId": club["id"], "items": lines,
+        "id": bill_id,
+        "invoiceNo": f"RD-{today_ist().replace('-', '')}-{bill_id[-6:].upper()}",
+        "clubGstin": (club.get("settings") or {}).get("gstin", ""),
+        "clubId": club["id"], "items": lines,
         "customerName": member.get("name"), "memberId": member["id"], "memberName": member.get("name"),
         "source": "member_order", "channel": "members_app",
         "mode": "wallet" if mode == "wallet" else "due",
@@ -389,6 +462,23 @@ async def wallet(user: dict = Depends(current_user)):
         "topupOffers": [plan_view(p, member) for p in plans if p.get("type") == "wallet"],
         "requests": reqs, "membership": membership_status(member),
     }
+
+
+@router.post("/transactions/{ref_id}/issue")
+async def report_transaction_issue(ref_id: str, payload: TransactionIssueIn,
+                                   user: dict = Depends(current_user)):
+    db, member, club = await member_context(user)
+    frame = await db.frames.find_one({"id": ref_id, "clubId": club["id"], "players.memberId": member["id"]})
+    bill = await db.item_bills.find_one({"id": ref_id, "clubId": club["id"], "memberId": member["id"]})
+    sale = await db.membership_sales.find_one({"id": ref_id, "clubId": club["id"], "memberId": member["id"]})
+    topup = await db.wallet_topup_requests.find_one({"id": ref_id, "clubId": club["id"], "memberId": member["id"]})
+    payment = await db.logs.find_one({"id": ref_id, "clubId": club["id"], "memberId": member["id"], "tag": "PAYMENT"})
+    if not (frame or bill or sale or topup or payment):
+        raise HTTPException(404, "Transaction not found in your account")
+    await write_log(club["id"], "WARNING", f"Member transaction query · {member.get('name')} · {payload.reason.strip()}",
+                    actor=member.get("name", ""), member_id=member["id"],
+                    ref_type="transaction_issue", ref_id=ref_id)
+    return {"ok": True, "message": "We've sent this transaction to the club for review."}
 
 
 @router.post("/dues/pay")
@@ -781,6 +871,22 @@ async def patch_profile(payload: ProfileIn, user: dict = Depends(current_user)):
         ops["name"] = payload.name.strip()
     if payload.phone is not None:
         ops["phone"] = payload.phone.strip()
+    if payload.birthday is not None:
+        birthday = payload.birthday.strip()
+        if birthday:
+            try:
+                parsed = datetime.strptime(birthday, "%Y-%m-%d")
+                if parsed.strftime("%Y-%m-%d") != birthday:
+                    raise ValueError
+            except ValueError as exc:
+                raise HTTPException(400, "Birthday must be a valid date") from exc
+        ops["birthday"] = birthday
+    if payload.whatsappMarketingOptIn is not None:
+        phone = (payload.phone if payload.phone is not None else member.get("phone")) or ""
+        if payload.whatsappMarketingOptIn and len(re.sub(r"\D", "", phone)) < 10:
+            raise HTTPException(400, "Add a valid phone number before opting in to WhatsApp offers")
+        ops["whatsappMarketingOptIn"] = payload.whatsappMarketingOptIn
+        ops["whatsappConsentUpdatedAt"] = now_iso()
     if not ops:
         raise HTTPException(400, "Nothing to update")
     ops["updatedAt"] = now_iso()

@@ -24,8 +24,8 @@
       {% if t.players %}<div class="row mt12"><span class="avatar-stack">{% for p in t.players[:6] %}{{ m.avatar(p.name, 'sm') }}{% endfor %}</span><span class="xs muted">{{ t.players|map(attribute='name')|map('truncate', 12, True, '')|join(', ')|truncate(60) }}</span></div>{% endif %}
       {% if t.status == 'running' %}
         <div class="mt12"><div class="progress"><i style="width:{{ (100 * t.matchesDone / (t.matchesTotal or 1))|round|int }}%"></i></div><div class="xs muted mt4">{{ t.matchesDone }}/{{ t.matchesTotal }} matches done</div></div>
-        {% for mt in t.liveMatches %}<div class="match mt8"><span class="badge live">on {{ mt.tableName or 'table' }}</span><span class="grow">{{ mt.p1 }} <span class="vs">VS</span> {{ mt.p2 }}</span></div>{% endfor %}
-        {% for mt in t.myMatches %}<div class="match mt8"><span class="grow">{{ mt.p1 }} <span class="vs">VS</span> {{ mt.p2 }}</span><span class="badge {{ 'ok' if mt.won else '' }}">{{ 'won' if mt.won else mt.status }}</span></div>{% endfor %}
+        {% for mt in t.liveMatches %}<div class="match mt8"><span class="badge live">on {{ mt.tableName or 'table' }}</span><span class="grow">{{ mt.p1 }} <span class="vs">{{ mt.score1 if mt.score1 is not none else '·' }} : {{ mt.score2 if mt.score2 is not none else '·' }}</span> {{ mt.p2 }}</span></div>{% endfor %}
+        {% for mt in t.myMatches %}<div class="match mt8"><span class="grow">{{ mt.p1 }} <span class="vs">{{ mt.score1 if mt.score1 is not none else '·' }} : {{ mt.score2 if mt.score2 is not none else '·' }}</span> {{ mt.p2 }}</span><span class="badge {{ 'ok' if mt.won else '' }}">{{ 'won' if mt.won else mt.status }}</span></div>{% endfor %}
       {% else %}
         <div class="row mt12 gap8">
           {% if t.registered %}

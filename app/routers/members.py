@@ -70,6 +70,7 @@ async def patch_member(club_id: str, member_id: str, payload: MemberPatchIn,
     member = await db.members.find_one({"id": member_id, "clubId": club["id"]})
     if not member:
         raise HTTPException(404, "Player not found")
+    original_member = dict(member)
     ops, unset = {}, {}
     for key in ("name", "phone", "email", "notes", "active"):
         val = getattr(payload, key)
@@ -109,6 +110,14 @@ async def patch_member(club_id: str, member_id: str, payload: MemberPatchIn,
         if unset:
             update["$unset"] = unset
         member = await db.members.find_one_and_update({"id": member_id}, update)
+    balance_changes = []
+    for key, label in (("walletBalance", "wallet"), ("dueAmount", "due"), ("passFramesLeft", "frame pass")):
+        if key in ops and original_member.get(key, 0) != ops[key]:
+            balance_changes.append(f"{label} {original_member.get(key, 0)} → {ops[key]}")
+    if balance_changes:
+        await write_log(club["id"], "ADMIN",
+                        f"Member balance adjusted · {member.get('name')} · " + ", ".join(balance_changes),
+                        actor=user.get("name", ""), member_id=member_id)
     return public_member(member)
 
 

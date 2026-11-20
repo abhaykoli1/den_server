@@ -11,6 +11,18 @@
 
   document.addEventListener("click", function (e) {
 
+    /* ------------------------------------------------------------ transaction query */
+    var issue = e.target.closest("[data-transaction-issue]");
+    if (issue) {
+      var reason = window.prompt("What looks wrong with this transaction? (5–300 characters)");
+      if (!reason || reason.trim().length < 5) return;
+      busy(issue, true);
+      api("POST", "/member-portal/transactions/" + encodeURIComponent(issue.getAttribute("data-transaction-issue")) + "/issue", { reason: reason.trim() })
+        .then(function (r) { toast(r.message, "ok", 3500); })
+        .catch(function (err) { toast(err.message, "bad", 4000); })
+        .finally(function () { busy(issue, false); });
+    }
+
     /* ------------------------------------------------------------ pay an order from wallet */
     var b = e.target.closest("[data-pay-order]");
     if (b) {

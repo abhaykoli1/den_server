@@ -5,7 +5,7 @@ No billing, wallet, due or pass logic lives here — the counter still bills
 played frames through the existing sessions/frames flow.
 """
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,8 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import db as db_mod
 from ..auth import current_user, is_master
 from ..models import In
-from ..services import get_club
-from ..util import IST, iso, now_iso, now_utc, uid
+from ..services import deny_staff_admin, get_club, payment_log, write_log
+from ..util import IST, fmt, iso, money, now_iso, now_utc, parse_iso, uid
 
 router = APIRouter(prefix="/clubs/{club_id}/bookings", tags=["bookings"])
 
@@ -37,6 +37,7 @@ class BookingIn(In):
     players: int = 2
     notes: str = ""
     memberId: Optional[str] = None    # owner/staff booking on someone's behalf
+    useWalletDeposit: bool = False
 
 
 def _member_id(user: dict) -> Optional[str]:
@@ -66,9 +67,14 @@ def _parse_slot(date_s: str, hm_s: str) -> datetime:
 
 async def _sweep(db, club_id: str):
     """Lazy-complete past bookings on every read — no cron needed."""
+    expired = await db.bookings.find({
+        "clubId": club_id, "status": "upcoming", "endAt": {"$lt": now_iso()},
+    }).to_list(None)
     await db.bookings.update_many(
         {"clubId": club_id, "status": "upcoming", "endAt": {"$lt": now_iso()}},
         {"$set": {"status": "completed"}})
+    for booking in expired:
+        await db.booking_slot_locks.delete_many({"bookingId": booking["id"]})
 
 
 @router.get("")
@@ -96,6 +102,7 @@ async def create_booking(club_id: str, payload: BookingIn,
                          user: dict = Depends(current_user)):
     club = await get_club(user, club_id, allow_member=True)
     db = await db_mod.get_db()
+    await _sweep(db, club["id"])
     role = user.get("role")
     if role == "member":
         mid = _member_id(user)
@@ -103,7 +110,13 @@ async def create_booking(club_id: str, payload: BookingIn,
         if not member or member.get("active") is False:
             raise HTTPException(403, "This account is not linked to an active club membership")
         booker_mid, booker_name = member["id"], member.get("name", "Member")
+        deposit_amount = money((club.get("settings") or {}).get("bookingDepositAmount") or 0) if payload.useWalletDeposit else 0
+        if payload.useWalletDeposit and deposit_amount <= 0:
+            raise HTTPException(400, "The club has not enabled booking deposits")
+        if deposit_amount > money(member.get("walletBalance") or 0):
+            raise HTTPException(400, f"Wallet balance is short for the ₹{fmt(deposit_amount)} booking deposit")
     elif role in ("owner", "staff") or is_master(user):
+        deposit_amount = 0
         if payload.memberId:
             member = await db.members.find_one({"id": payload.memberId, "clubId": club["id"]})
             if not member:
@@ -152,6 +165,12 @@ async def create_booking(club_id: str, payload: BookingIn,
                                                     "status": "upcoming"})
         if active >= MAX_ACTIVE_PER_MEMBER:
             raise HTTPException(400, "You already have 3 upcoming bookings — cancel one to book again")
+        recent_no_shows = await db.bookings.count_documents({
+            "clubId": club["id"], "memberId": booker_mid, "status": "no_show",
+            "noShowAt": {"$gte": iso(now_utc() - timedelta(days=30))},
+        })
+        if recent_no_shows >= 2:
+            raise HTTPException(403, "Two no-shows in the last 30 days: contact the club to book your next table")
 
     booking = {
         "id": uid("bk"), "clubId": club["id"], "tableId": table["id"],
@@ -163,8 +182,49 @@ async def create_booking(club_id: str, payload: BookingIn,
         "players": max(1, min(8, int(payload.players or 2))),
         "notes": (payload.notes or "").strip()[:120],
         "status": "upcoming", "createdAt": now_iso(), "createdBy": user.get("name", ""),
+        "depositAmount": deposit_amount, "depositStatus": "paid" if deposit_amount else "none",
     }
-    await db.bookings.insert_one(booking)
+    # Claim each half-hour atomically. The unique index closes the race left by
+    # the friendly overlap check above when two requests arrive together.
+    cursor = start_local.astimezone(timezone.utc)
+    lock_keys = []
+    while cursor < end_local.astimezone(timezone.utc):
+        lock_keys.append(cursor.strftime("%Y-%m-%dT%H:%MZ"))
+        cursor += timedelta(minutes=30)
+    debited = False
+    try:
+        for slot_key in lock_keys:
+            await db.booking_slot_locks.insert_one({
+                "id": uid("bsl"), "clubId": club["id"], "tableId": table["id"],
+                "slotKey": slot_key, "bookingId": booking["id"],
+            })
+        if deposit_amount:
+            debited_member = await db.members.find_one_and_update(
+                {"id": booker_mid, "clubId": club["id"], "walletBalance": {"$gte": deposit_amount}},
+                {"$inc": {"walletBalance": -deposit_amount}, "$set": {"updatedAt": now_iso()}},
+            )
+            if not debited_member:
+                raise HTTPException(400, "Wallet balance changed — top up and try again")
+            debited = True
+        await db.bookings.insert_one(booking)
+        await db.table_waitlist.update_many(
+            {"clubId": club["id"], "tableId": table["id"], "dateIST": booking["dateIST"],
+             "startIST": booking["startIST"], "endIST": booking["endIST"], "status": "slot_open"},
+            {"$set": {"status": "taken", "takenAt": now_iso()}},
+        )
+    except Exception as exc:
+        await db.booking_slot_locks.delete_many({"bookingId": booking["id"]})
+        if debited:
+            await db.members.update_one({"id": booker_mid, "clubId": club["id"]},
+                                        {"$inc": {"walletBalance": deposit_amount}})
+        if getattr(exc, "code", None) == 11000 or "duplicate key" in str(exc).lower():
+            raise HTTPException(409, "Someone just booked that slot — choose another time") from exc
+        raise
+    if deposit_amount:
+        await payment_log(club["id"], "bookings", deposit_amount, "wallet",
+                          f"Booking deposit · {booking['tableName']} · ₹{fmt(deposit_amount)}",
+                          actor=booker_name, member_id=booker_mid,
+                          ref_type="booking", ref_id=booking["id"])
     return {"booking": _clean(booking)}
 
 
@@ -182,8 +242,63 @@ async def cancel_booking(club_id: str, booking_id: str,
         raise HTTPException(400, "Only upcoming bookings can be cancelled")
     if (booking.get("startAt") or "") <= now_iso():
         raise HTTPException(400, "This slot has already started — ask the counter")
+    if user.get("role") == "member":
+        cutoff = int((club.get("settings") or {}).get("bookingCancelCutoffMinutes", 120))
+        minutes_left = (parse_iso(booking["startAt"]) - now_utc()).total_seconds() / 60
+        if minutes_left < cutoff:
+            raise HTTPException(400, f"Bookings must be cancelled at least {cutoff} minutes before the slot")
     updated = await db.bookings.find_one_and_update(
-        {"id": booking_id},
+        {"id": booking_id, "clubId": club["id"], "status": "upcoming"},
         {"$set": {"status": "cancelled", "cancelledAt": now_iso(),
                   "cancelledBy": user.get("name", "")}})
+    if not updated:
+        raise HTTPException(409, "Booking changed — refresh and try again")
+    deposit = money(booking.get("depositAmount") or 0)
+    if deposit and booking.get("depositStatus") == "paid":
+        await db.members.update_one({"id": booking["memberId"], "clubId": club["id"]},
+                                    {"$inc": {"walletBalance": deposit}, "$set": {"updatedAt": now_iso()}})
+        await db.bookings.update_one({"id": booking_id, "clubId": club["id"]},
+                                     {"$set": {"depositStatus": "refunded",
+                                                "depositRefundedAt": now_iso()}})
+    await db.booking_slot_locks.delete_many({"bookingId": booking_id})
+    # Release the slot and promote the oldest matching waitlist request.
+    waiting = await db.table_waitlist.find({
+        "clubId": club["id"], "tableId": booking.get("tableId"), "status": "waiting",
+        "dateIST": booking.get("dateIST"), "startIST": booking.get("startIST"),
+        "endIST": booking.get("endIST"),
+    }).to_list(100)
+    waiting.sort(key=lambda row: row.get("createdAt", ""))
+    if waiting:
+        promoted = waiting[0]
+        await db.table_waitlist.update_one(
+            {"id": promoted["id"], "status": "waiting"},
+            {"$set": {"status": "slot_open", "notifiedAt": now_iso(),
+                      "slotStart": booking.get("startIST"), "slotEnd": booking.get("endIST")}})
+        await db.members.update_one(
+            {"id": promoted.get("memberId"), "clubId": club["id"]},
+            {"$set": {"lastWaitlistNotice": {
+                "tableName": booking.get("tableName"), "dateIST": booking.get("dateIST"),
+                "tableId": booking.get("tableId"),
+                "start": booking.get("startIST"), "end": booking.get("endIST"),
+                "at": now_iso(), "waitlistId": promoted["id"],
+            }}})
     return {"ok": True, "booking": _clean(updated)}
+
+
+@router.post("/{booking_id}/no-show")
+async def mark_no_show(club_id: str, booking_id: str, user: dict = Depends(current_user)):
+    club = await get_club(user, club_id)
+    deny_staff_admin(user)
+    db = await db_mod.get_db()
+    booking = await db.bookings.find_one({"id": booking_id, "clubId": club["id"]})
+    if not booking:
+        raise HTTPException(404, "Booking not found")
+    if booking.get("status") not in ("upcoming", "completed") or (booking.get("endAt") or "") > now_iso():
+        raise HTTPException(400, "Only an elapsed booking can be marked no-show")
+    updated = await db.bookings.find_one_and_update(
+        {"id": booking_id, "clubId": club["id"], "status": {"$in": ["upcoming", "completed"]}},
+        {"$set": {"status": "no_show", "noShowAt": now_iso(), "noShowBy": user.get("name", "")}})
+    await write_log(club["id"], "ADMIN", f"Booking marked no-show · {booking.get('memberName')} · {booking.get('tableName')}",
+                    actor=user.get("name", ""), member_id=booking.get("memberId"),
+                    ref_type="booking", ref_id=booking_id)
+    return {"booking": _clean(updated), "message": "Booking marked no-show"}

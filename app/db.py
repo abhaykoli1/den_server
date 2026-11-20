@@ -24,6 +24,7 @@ COLLECTIONS = [
     "bookings",
     # members app (v4): UPI-verified requests + one-time sign-in codes
     "membership_requests", "wallet_topup_requests", "login_otps",
+    "booking_slot_locks", "table_waitlist",
 ]
 
 _db = None
@@ -221,13 +222,13 @@ def _snapshot_loop():
 
 # ---------------------------------------------------------------------- boot
 async def ensure_indexes(db):
-    """Per-index, fault tolerant (warn + continue)."""
+    """Keep local dev usable; fail production startup when required indexes fail."""
     try:
         await db.subscription_plans.create_index([("id", 1)], unique=True)
     except Exception as exc:
-        code = getattr(exc, "code", None)
-        if code not in (85, 86):
-            print(f"[indexes] subscription_plans unique id: {exc}")
+        if settings.APP_ENV == "production":
+            raise RuntimeError("Unable to ensure the unique subscription plan index") from exc
+        print(f"[indexes] subscription_plans unique id: {exc}")
     owned = ["tables", "members", "plans", "sessions", "frames", "menu_items",
              "item_bills", "membership_sales", "expenses", "tournaments", "logs"]
     plans = []
@@ -248,8 +249,17 @@ async def ensure_indexes(db):
             code = getattr(exc, "code", None)
             if code in (85, 86):  # IndexOptions/KeySpecsConflict — Atlas pe pehle se same-key index hai
                 print(f"[indexes] {coll}: matching index already exists — skipped")
+            elif settings.APP_ENV == "production":
+                raise RuntimeError(f"Unable to ensure the {coll} index {keys}") from exc
             else:
                 print(f"[indexes] {coll} {keys}: {exc}")
+    try:
+        await db.booking_slot_locks.create_index(
+            [("clubId", 1), ("tableId", 1), ("slotKey", 1)], unique=True)
+    except Exception as exc:
+        if settings.APP_ENV == "production":
+            raise RuntimeError("Unable to ensure unique booking slot locks") from exc
+        print(f"[indexes] booking slot locks unique: {exc}")
 
 
 async def get_db():
@@ -270,7 +280,7 @@ async def get_db():
             raise RuntimeError(
                 "MONGODB_URI empty/malformed — expected 'mongodb+srv://user:pass@cluster.mongodb.net/db?…' "
                 "as a single line (no quotes, no spaces, no trailing comma). Fix the env var and REDEPLOY.")
-        client = AsyncIOMotorClient(uri)
+        client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=5000)
         _db = MotorDB(client[settings.MONGODB_DB])
     await ensure_indexes(_db)
     return _db

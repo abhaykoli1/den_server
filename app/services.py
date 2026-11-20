@@ -231,6 +231,15 @@ async def payment_log(club_id: str, source: str, amount: float, mode: str, messa
     if ref_id:
         doc["refId"] = ref_id
     await db.logs.insert_one(doc)
+    # Loyalty rewards count collected money only. Wallet spend is prepaid
+    # consumption and must not earn a second reward.
+    if member_id and mode != "wallet":
+        points = int(money(amount) // 10)
+        if points > 0:
+            await db.members.update_one(
+                {"id": member_id, "clubId": club_id},
+                {"$inc": {"loyaltyPoints": points}, "$set": {"loyaltyUpdatedAt": doc["createdAt"]}},
+            )
     return doc
 
 

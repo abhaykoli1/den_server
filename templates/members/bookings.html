@@ -10,6 +10,8 @@
 
   {# ---- list #}
   <div class="mt16" data-panel="bk" data-name="list" hidden>
+    {% if waitlist_notice %}<div class="card solid mb12"><div class="b">A table slot just opened</div><div class="small muted mt4">{{ waitlist_notice.tableName }} · {{ waitlist_notice.dateIST }} · {{ waitlist_notice.start }}–{{ waitlist_notice.end }}. Open Book to reserve it.</div><a class="btn sm mt8" href="/members/bookings?tab=new&table={{ waitlist_notice.tableId }}&date={{ waitlist_notice.dateIST }}">Book this slot</a></div>{% endif %}
+    {% if waitlist %}<div class="month-head">Waitlist</div><div class="list row-list">{% for w in waitlist %}<div class="lrow"><div class="ico">{% if w.status == 'slot_open' %}🔔{% else %}⏳{% endif %}</div><div class="grow"><div class="t">{{ w.tableName }} · {{ w.dateIST }}</div><div class="s">{{ w.startIST }}–{{ w.endIST }} · {{ 'Slot open — book now' if w.status == 'slot_open' else 'Waiting for a cancellation' }}</div></div></div>{% endfor %}</div>{% endif %}
     {% if upcoming %}
       <div class="list row-list">{% for b in upcoming %}{{ m.booking_row(b) }}{% endfor %}</div>
     {% else %}
@@ -49,9 +51,11 @@
       <div class="slots" data-slots></div>
       <div class="row gap8 mt8 xs muted"><span class="slot in" style="height:18px;width:18px;padding:0"></span> selected · <span class="slot mine" style="height:18px;width:18px;padding:0"></span> yours · <span class="slot busy" style="height:18px;width:18px;padding:0"></span> taken</div>
       <input class="input mt16" data-bnotes placeholder="Note for the club (optional)" maxlength="200">
+      {% if rules.depositAmount > 0 %}<label class="row mt12 small" style="align-items:flex-start;gap:10px"><input type="checkbox" data-book-deposit {% if member.walletBalance < rules.depositAmount %}disabled{% endif %}><span>Pay {{ rules.depositAmount|inr }} from wallet as a deposit. It will count toward your table bill and be returned if you cancel before the cutoff.{% if member.walletBalance < rules.depositAmount %} Wallet balance is too low.{% endif %}</span></label>{% endif %}
       <div class="card solid mt16" data-bsum></div>
       <button class="btn mt12" data-book data-busy="Booking…" disabled>Confirm booking</button>
-      <p class="hint center mt8">Free to reserve · table time is billed at the counter after your game · cancel anytime before the slot.</p>
+      <button class="btn light mt8" data-waitlist data-busy="Joining…" hidden>Join waitlist for this slot</button>
+      <p class="hint center mt8">Free to reserve · cancel at least {{ rules.cancelCutoff }} minutes before your slot. Late cancellations and no-shows may affect future reservations.</p>
     </div>
   </div>
 </div>

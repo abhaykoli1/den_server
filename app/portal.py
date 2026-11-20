@@ -288,7 +288,9 @@ def bill_view(bill: dict) -> dict:
         status_label = "Pay at counter" if requested in ("counter", "due") else "Unpaid"
     pay_modes = sorted({p.get("mode") for p in b.get("payments") or [] if p.get("mode")})
     return {
-        "id": b["id"], "createdAt": b.get("createdAt"), "paidAt": b.get("paidAt"),
+        "id": b["id"], "invoiceNo": b.get("invoiceNo") or b["id"],
+        "clubGstin": b.get("clubGstin") or "",
+        "createdAt": b.get("createdAt"), "paidAt": b.get("paidAt"),
         "items": [{"name": i.get("name"), "qty": int(i.get("qty") or 0),
                    "price": money(i.get("price") or 0), "amount": money(i.get("amount") or 0),
                    "menuItemId": i.get("menuItemId")} for i in b.get("items") or []],
@@ -410,6 +412,18 @@ async def wallet_ledger(db, club: dict, member: dict, frames: list[dict],
                          "sub": "Paid from wallet" if from_wallet else f"Paid via {s.get('mode', '—')}",
                          "ref": s["id"]})
 
+    bookings = await db.bookings.find({"clubId": club["id"], "memberId": mid,
+                                       "depositAmount": {"$gt": 0}}).to_list(100)
+    for booking in bookings:
+        amount = money(booking.get("depositAmount") or 0)
+        rows.append({"at": booking.get("createdAt"), "title": "Booking deposit",
+                     "amount": -amount, "kind": "booking",
+                     "sub": f"{booking.get('tableName', 'Table')} · wallet deposit", "ref": booking["id"]})
+        if booking.get("depositStatus") == "refunded":
+            rows.append({"at": booking.get("depositRefundedAt") or booking.get("updatedAt"),
+                         "title": "Booking deposit refunded", "amount": amount,
+                         "kind": "booking", "sub": "Returned to wallet", "ref": booking["id"]})
+
     topups = await db.wallet_topup_requests.find({"clubId": club["id"], "memberId": mid}).to_list(100)
     for t in topups:
         if t.get("status") == "approved":
@@ -463,7 +477,8 @@ def tournament_view(t: dict, member_id: str) -> dict:
                      "me": p.get("memberId") == member_id} for p in players],
         "matchesDone": len(done), "matchesLive": len(live), "matchesTotal": len(matches),
         "liveMatches": [{"p1": (m.get("p1") or {}).get("name", "?"), "p2": (m.get("p2") or {}).get("name", "?"),
-                         "tableName": m.get("tableName", "")} for m in live],
+                         "tableName": m.get("tableName", ""), "score1": m.get("score1"),
+                         "score2": m.get("score2"), "round": m.get("round")} for m in live],
         "myMatches": [{"p1": (m.get("p1") or {}).get("name", "?"), "p2": (m.get("p2") or {}).get("name", "?"),
                        "status": m.get("status"), "round": m.get("round"),
                        "score1": m.get("score1"), "score2": m.get("score2"),
@@ -579,6 +594,7 @@ def public_club(club: dict) -> dict:
         "hasQr": bool(club.get("qrCode")), "isOpen": s.get("isOpen", True) is not False,
         "currencySymbol": s.get("currencySymbol") or "₹", "winnerBonus": money(s.get("winnerBonus") or 0),
         "dueLimit": money(s.get("dueLimit") or 0), "monthlyTableDiscount": s.get("monthlyTableDiscount") or 0,
+        "bookingDepositAmount": money(s.get("bookingDepositAmount") or 0),
         "phone": club.get("phone") or s.get("phone") or "", "address": club.get("address") or s.get("address") or "",
         "hours": club.get("hours") or s.get("hours") or "8:00 AM – 11:30 PM",
         "upiId": club.get("upiId") or s.get("upiId") or "",
@@ -594,6 +610,9 @@ def member_summary(member: dict) -> dict:
         "badge": m.get("badge"), "planName": m.get("planName"), "planType": m.get("planType"),
         "planExpiresAt": m.get("planExpiresAt"), "tableDiscountPercent": m.get("tableDiscountPercent") or 0,
         "createdAt": m.get("createdAt"), "notes": "",
+        "loyaltyPoints": int(member.get("loyaltyPoints") or 0),
+        "birthday": member.get("birthday") or "",
+        "whatsappMarketingOptIn": bool(member.get("whatsappMarketingOptIn")),
         "membership": membership_status(m),
     }
 

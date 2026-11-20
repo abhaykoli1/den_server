@@ -606,6 +606,9 @@ async def rankings_page(request: Request):
 async def bookings_page(request: Request, tab: str = "list", table: str = "", date: str = ""):
     db, member, club, user = await page_ctx(request)
     rows = await my_bookings(db, club, member["id"])
+    waitlist = await db.table_waitlist.find({"clubId": club["id"], "memberId": member["id"],
+                                             "status": {"$in": ["waiting", "slot_open"]}}).to_list(50)
+    waitlist.sort(key=lambda row: row.get("createdAt", ""), reverse=True)
     upcoming = sorted([b for b in rows if b.get("status") == "upcoming"], key=lambda b: b.get("startAt", ""))
     past = [b for b in rows if b.get("status") != "upcoming"]
     groups: dict = {}
@@ -622,7 +625,11 @@ async def bookings_page(request: Request, tab: str = "list", table: str = "", da
     ctx.update({"bookings": rows, "upcoming": upcoming, "past": past, "groups": groups, "tab": tab,
                 "tables": await live_tables(db, club, member["id"]), "days": days, "today": today.isoformat(),
                 "preselect_table": table, "preselect_date": date, "booked_days": booked_days,
-                "rules": {"openHour": OPEN_HOUR, "closeHour": CLOSE_HOUR, "closeMin": CLOSE_MIN, "maxDays": MAX_DAYS_AHEAD},
+                "waitlist": waitlist, "waitlist_notice": member.get("lastWaitlistNotice"),
+                "rules": {"openHour": OPEN_HOUR, "closeHour": CLOSE_HOUR, "closeMin": CLOSE_MIN,
+                          "maxDays": MAX_DAYS_AHEAD,
+                          "cancelCutoff": int((club.get("settings") or {}).get("bookingCancelCutoffMinutes", 120)),
+                          "depositAmount": money((club.get("settings") or {}).get("bookingDepositAmount") or 0)},
                 "active_tab": "bookings"})
     return render(request, "members/bookings.html", ctx)
 
@@ -640,7 +647,10 @@ async def booking_ics(request: Request, booking_id: str):
         f"UID:{b['id']}@rowdysden", f"DTSTAMP:{z(now_iso())}", f"DTSTART:{z(b['startAt'])}", f"DTEND:{z(b['endAt'])}",
         f"SUMMARY:{club.get('name', 'Club')} · {b.get('tableName', 'Table')}",
         f"DESCRIPTION:Table booking for {b.get('players', 2)} players. Booking no. {b['id'][-6:].upper()}",
-        f"LOCATION:{club.get('name', '')}", "END:VEVENT", "END:VCALENDAR", ""])
+        f"LOCATION:{club.get('name', '')}",
+        "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Your table booking is coming up", "TRIGGER:-PT2H", "END:VALARM",
+        "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Your table booking starts in 30 minutes", "TRIGGER:-PT30M", "END:VALARM",
+        "END:VEVENT", "END:VCALENDAR", ""])
     return Response(ics, media_type="text/calendar",
                     headers={"Content-Disposition": f'attachment; filename="booking-{b["id"][-6:]}.ics"'})
 
@@ -654,10 +664,14 @@ async def booking_page(request: Request, booking_id: str, new: int = 0):
     b.pop("_id", None)
     table = await db.tables.find_one({"id": b.get("tableId")}) or {}
     rate = (table.get("rate") or {})
+    cutoff = int((club.get("settings") or {}).get("bookingCancelCutoffMinutes", 120))
+    cancel_open = (b.get("startAt") or "") > now_iso() and (
+        parse_iso(b["startAt"]) - now_utc()).total_seconds() / 60 >= cutoff
     ctx = _common(member, club, user)
     ctx.update({"b": b, "is_new": bool(new), "scheme": "paper", "active_tab": "bookings",
                 "rate": money(rate.get("hourlyRate") or 0), "share_url": str(request.url).split("?")[0],
-                "can_cancel": b.get("status") == "upcoming" and (b.get("startAt") or "") > now_iso()})
+                "can_cancel": b.get("status") == "upcoming" and cancel_open,
+                "cancel_cutoff": cutoff})
     return render(request, "members/booking_detail.html", ctx)
 
 

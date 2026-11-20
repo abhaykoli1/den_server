@@ -12,14 +12,15 @@
 <div class="ticket-wrap fade-in">
   <div class="ticket">
     <div class="check {{ 'warn' if b.status != 'upcoming' }}">{{ m.icon('check' if b.status == 'upcoming' else ('x' if b.status == 'cancelled' else 'trophy')) }}</div>
-    <div class="t">{% if is_new %}Booking confirmed!{% elif b.status == 'upcoming' %}You're booked{% elif b.status == 'cancelled' %}Cancelled{% else %}Played{% endif %}</div>
+    <div class="t">{% if is_new %}Booking confirmed!{% elif b.status == 'upcoming' %}You're booked{% elif b.status == 'checked_in' %}You're checked in{% elif b.status == 'cancelled' %}Cancelled{% elif b.status == 'no_show' %}No-show recorded{% else %}Played{% endif %}</div>
     {% set rel = b.startAt|dt('rel') %}
-    <div class="s">{% if b.status == 'upcoming' %}See you {{ 'today' if rel == 'Today' else ('tomorrow' if rel == 'Tomorrow' else 'on ' ~ rel) }} at {{ b.startIST|hm }}. Arrive a few minutes early.{% elif b.status == 'cancelled' %}This booking was cancelled.{% else %}Thanks for playing.{% endif %}</div>
+    <div class="s">{% if b.status == 'upcoming' %}See you {{ 'today' if rel == 'Today' else ('tomorrow' if rel == 'Tomorrow' else 'on ' ~ rel) }} at {{ b.startIST|hm }}. Arrive a few minutes early.{% elif b.status == 'checked_in' %}Your table session is underway.{% elif b.status == 'cancelled' %}This booking was cancelled.{% elif b.status == 'no_show' %}This booking was marked no-show by the club.{% else %}Thanks for playing.{% endif %}</div>
     <div class="rows">
       <div class="kv"><span class="k">Table</span><span class="v">{{ b.tableName }}</span></div>
       <div class="kv"><span class="k">Date</span><span class="v">{{ b.startAt|dt('weekday') }}, {{ b.startAt|dt('date') }}</span></div>
       <div class="kv"><span class="k">Time</span><span class="v">{{ b.startIST|hm('long') }} – {{ b.endIST|hm('long') }} · {{ b.minutes|duration }}</span></div>
       <div class="kv"><span class="k">Players</span><span class="v">{{ b.players }}</span></div>
+      {% if b.depositAmount %}<div class="kv"><span class="k">Wallet deposit</span><span class="v">{{ b.depositAmount|inr }} · {{ 'refunded' if b.depositStatus == 'refunded' else ('applied to game' if b.status == 'checked_in' else ('forfeited' if b.status == 'no_show' else 'held')) }}</span></div>{% endif %}
       <div class="kv"><span class="k">Est. table time</span><span class="v">{{ (rate * b.minutes / 60)|round|inr }} <span class="xs muted">billed at counter</span></span></div>
       {% if b.notes %}<div class="kv"><span class="k">Note</span><span class="v">{{ b.notes }}</span></div>{% endif %}
     </div>
@@ -35,6 +36,7 @@
       <a class="btn light" href="/members/bookings/{{ b.id }}.ics" download>{{ m.icon('calendar') }} Add to calendar</a>
       <a class="btn light mt8" href="/members/cafe">Pre-order cafe items</a>
       {% if can_cancel %}<button class="btn danger mt8" data-cancel-booking="{{ b.id }}" data-label="{{ b.tableName }} · {{ b.startAt|dt('rel') }} {{ b.startIST|hm }}" data-busy="Cancelling…">Cancel booking</button>{% endif %}
+      {% if b.status == 'upcoming' and not can_cancel %}<p class="hint mt8">Cancellation closes {{ cancel_cutoff }} minutes before the slot. Contact the club if your plans change later.</p>{% endif %}
     {% else %}
       <a class="btn" href="/members/bookings?tab=new&table={{ b.tableId }}">Book again</a>
     {% endif %}

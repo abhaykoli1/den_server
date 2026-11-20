@@ -10,6 +10,20 @@
       openSheet = U.openSheet, closeSheet = U.closeSheet, Cart = U.Cart;
   var CART_KEY = "den.cart." + (DEN.clubId || "x");
 
+  var profileForm = $("[data-profile-form]");
+  if (profileForm) profileForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var form = new FormData(profileForm), btn = $("[data-profile-save]", profileForm);
+    busy(btn, true);
+    api("PATCH", "/member-portal/profile", {
+      name: String(form.get("name") || "").trim(),
+      phone: String(form.get("phone") || "").trim(),
+      birthday: String(form.get("birthday") || ""),
+      whatsappMarketingOptIn: form.get("whatsappMarketingOptIn") === "on"
+    }).then(function (r) { toast(r.message || "Profile updated", "ok"); location.reload(); })
+      .catch(function (err) { busy(btn, false); toast(err.message, "bad", 4000); });
+  });
+
   /* Open the wallet only when the card background is clicked; controls act independently. */
   var walletCard = $("[data-wallet-card]");
   if (walletCard) {
@@ -167,7 +181,7 @@
         html += '<button type="button" class="' + cls + '" data-slot="' + hm(m) + '">' + label + '</button>';
       }
       slotsEl.innerHTML = html || '<div class="empty" style="grid-column:1/-1">No slots left today</div>';
-      if (st.start && slotState(toMin(st.start), st.minutes) !== "ok") { st.start = ""; }
+      // Keep a busy slot selected so the member can join its waitlist.
       $$("[data-slot]", slotsEl).forEach(function (b) { b.addEventListener("click", function () { st.start = b.getAttribute("data-slot"); drawSlots(); }); });
       summary();
     }
@@ -175,10 +189,13 @@
       var t = tables.filter(function (x) { return x.getAttribute("data-bt") === st.tableId; })[0];
       var rate = t ? Number(t.getAttribute("data-rate") || 0) : 0, est = Math.round(rate * st.minutes / 60);
       var el = $("[data-bsum]", bf);
-      if (!st.start) { el.innerHTML = '<span class="muted">Pick a start time</span>'; $("[data-book]", bf).disabled = true; return; }
+      var waitBtn = $("[data-waitlist]", bf), bookBtn = $("[data-book]", bf);
+      if (!st.start) { el.innerHTML = '<span class="muted">Pick a start time</span>'; bookBtn.disabled = true; waitBtn.hidden = true; return; }
       var endMin = toMin(st.start) + st.minutes;
       el.innerHTML = '<div class="b">' + (t ? t.getAttribute("data-name") : "") + ' · ' + pretty(st.start) + ' – ' + pretty(hm(endMin)) + '</div><div class="small muted">' + st.players + ' player' + (st.players > 1 ? "s" : "") + ' · est. ' + money(est) + ' table time (billed at the counter)</div>';
-      $("[data-book]", bf).disabled = false;
+      var state = slotState(toMin(st.start), st.minutes);
+      bookBtn.disabled = state !== "ok";
+      waitBtn.hidden = state !== "busy";
     }
     tables.forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-bt") === st.tableId); b.addEventListener("click", function () { st.tableId = b.getAttribute("data-bt"); tables.forEach(function (x) { x.classList.toggle("on", x === b); }); st.start = ""; loadAvail(); }); });
     days.forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-bd") === st.date); b.addEventListener("click", function () { st.date = b.getAttribute("data-bd"); days.forEach(function (x) { x.classList.toggle("on", x === b); }); st.start = ""; loadAvail(); }); });
@@ -187,9 +204,17 @@
     if (pl) { $("[data-dec]", pl).addEventListener("click", function () { st.players = Math.max(1, st.players - 1); $("[data-q]", pl).textContent = st.players; summary(); }); $("[data-inc]", pl).addEventListener("click", function () { st.players = Math.min(8, st.players + 1); $("[data-q]", pl).textContent = st.players; summary(); }); }
     $("[data-book]", bf).addEventListener("click", function () {
       var btn = this; if (!st.start) return; busy(btn, true);
-      api("POST", "/member-portal/bookings", { tableId: st.tableId, date: st.date, start: st.start, end: hm(toMin(st.start) + st.minutes), players: st.players, notes: ($("[data-bnotes]", bf) && $("[data-bnotes]").value.trim()) || "" })
+      var depositToggle = $("[data-book-deposit]", bf);
+      api("POST", "/member-portal/bookings", { tableId: st.tableId, date: st.date, start: st.start, end: hm(toMin(st.start) + st.minutes), players: st.players, notes: ($("[data-bnotes]", bf) && $("[data-bnotes]").value.trim()) || "", useWalletDeposit: !!(depositToggle && depositToggle.checked) })
         .then(function (r) { location.href = "/members/bookings/" + r.booking.id + "?new=1"; })
         .catch(function (e) { busy(btn, false); toast(e.message, "bad", 4500); loadAvail(); });
+    });
+    $("[data-waitlist]", bf).addEventListener("click", function () {
+      var btn = this; if (!st.start) return; busy(btn, true);
+      api("POST", "/member-portal/waitlist", { tableId: st.tableId, date: st.date,
+        start: st.start, end: hm(toMin(st.start) + st.minutes) })
+        .then(function (r) { toast(r.message, "ok", 3500); location.href = "/members/bookings"; })
+        .catch(function (e) { busy(btn, false); toast(e.message, "bad", 4000); });
     });
     var scroller = $("[data-tables-scroll]", bf); var onT = $(".tp.on", bf); if (scroller && onT) scroller.scrollLeft = Math.max(0, onT.offsetLeft - 18);
     loadAvail();

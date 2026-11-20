@@ -381,6 +381,12 @@ async def reverse_frame(db, frame: dict):
                 {"id": credit["memberId"], "clubId": club_id},
                 {"$inc": {"walletBalance": money(-credit["amount"])}},
             )
+    for mid, points in (frame.get("loyaltyPointsByMember") or {}).items():
+        if points:
+            await db.members.update_one(
+                {"id": mid, "clubId": club_id},
+                {"$inc": {"loyaltyPoints": -int(points)}},
+            )
     await db.logs.delete_many({"clubId": club_id, "tag": "PAYMENT",
                                "refType": "frame", "refId": frame["id"]})
     # clamp dues / wallets that reversal could push negative

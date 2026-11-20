@@ -13,6 +13,7 @@
     <a class="stat" href="/members/frames"><div class="v">{{ stats.won }}/{{ stats.played }}</div><div class="k">won</div></a>
     <a class="stat" href="/members/membership"><div class="v">{{ member.passFramesLeft if member.passFramesLeft else (membership.tableDiscountPercent ~ '%' if membership.tableDiscountPercent else '—') }}</div><div class="k">{{ 'frames left' if member.passFramesLeft else 'discount' }}</div></a>
   </div>
+  <div class="card solid mt12"><div class="row between"><div><div class="h4">Den Rewards</div><div class="small muted mt4">1 point for every ₹10 paid by cash, UPI or card</div></div><div class="right"><div class="h2">{{ member.loyaltyPoints or 0 }} pts</div><div class="xs muted">{{ 100 - ((member.loyaltyPoints or 0) % 100) }} to next reward</div></div></div></div>
 
   {% set links = [
     ('/members/wallet', 'wallet', 'Wallet & dues', 'Balance, history, top-up'),

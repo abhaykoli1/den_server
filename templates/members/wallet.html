@@ -35,9 +35,9 @@
     <div class="list row-list">
     {% for r in ledger %}
       <div class="lrow">
-        <div class="ico emoji" style="background:{{ 'var(--ok-soft)' if r.amount > 0 else ('var(--bad-soft)' if r.kind == 'due' else 'var(--track)') }}">{{ {'frame':'🎱','pass':'🎟','due':'📝','cash':'💵','bonus':'🏆','bill':'🛍️','topup':'💳','plan':'⭐'}.get(r.kind, '•') }}</div>
+        <div class="ico emoji" style="background:{{ 'var(--ok-soft)' if r.amount > 0 else ('var(--bad-soft)' if r.kind == 'due' else 'var(--track)') }}">{{ {'frame':'🎱','pass':'🎟','due':'📝','cash':'💵','bonus':'🏆','bill':'🛍️','topup':'💳','plan':'⭐','booking':'📅'}.get(r.kind, '•') }}</div>
         <div class="grow"><div class="t ellipsis">{{ r.title }}</div><div class="s">{{ r.at|dt('rel') }} · {{ r.at|dt('time') }}{% if r.sub %} · {{ r.sub }}{% endif %}</div></div>
-        <div class="amt {{ 'ok' if r.amount > 0 else ('bad' if r.kind == 'due' else '') }}">{% if r.amount > 0 %}+{{ r.amount|inr }}{% elif r.amount < 0 %}{{ r.amount|inr }}{% elif r.due %}{{ r.due|inr }}{% else %}—{% endif %}</div>
+        <div class="right"><div class="amt {{ 'ok' if r.amount > 0 else ('bad' if r.kind == 'due' else '') }}">{% if r.amount > 0 %}+{{ r.amount|inr }}{% elif r.amount < 0 %}{{ r.amount|inr }}{% elif r.due %}{{ r.due|inr }}{% else %}—{% endif %}</div><button class="link xs" data-transaction-issue="{{ r.ref }}">Report issue</button></div>
       </div>
     {% endfor %}
     </div>

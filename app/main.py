@@ -3,8 +3,9 @@
 HTTP contract: 200/201 ok · 400 readable · 401 auth · 402 subscription lock ·
 403 role/tenant/admin-area · 404 · 500 clean JSON (no stack traces) · 422 → 400.
 """
-import traceback
+import logging
 import secrets
+import traceback
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
+from pymongo.errors import PyMongoError
 
 from .config import settings
 from .db import dump_snapshot, get_db
@@ -27,10 +29,7 @@ docs_basic = HTTPBasic()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://billing.pixelbit.in",
-        "https://app.pixelbit.in",
-    ],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,8 +73,19 @@ async def root():
 
 @app.get("/api/health")
 async def health():
+    try:
+        db = await get_db()
+        await db.users.count_documents({})
+    except PyMongoError as exc:
+        logging.getLogger(__name__).exception("Database readiness probe failed")
+        raise HTTPException(503, "Database is not ready") from exc
     return {"ok": True, "db": "mongomock" if settings.is_mock_db else "mongo",
             "authDevMode": settings.AUTH_DEV_MODE}
+
+
+@app.get("/api/health/live")
+async def liveness():
+    return {"ok": True}
 
 
 def _docs_auth(credentials: HTTPBasicCredentials = Depends(docs_basic)):

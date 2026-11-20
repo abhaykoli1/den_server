@@ -16,6 +16,8 @@ DEFAULT_SETTINGS = {
     "winnerBonus": 0, "dueLimit": 1000, "defaultAdvance": 0,
     "currency": "INR", "currencySymbol": "₹", "monthlyTableDiscount": 0,
     "taxEnabled": False, "taxRate": 0, "taxLabel": "GST", "gstin": "",
+    "bookingCancelCutoffMinutes": 120,
+    "bookingDepositAmount": 0,
 }
 
 CURRENCY_SYMBOLS = {

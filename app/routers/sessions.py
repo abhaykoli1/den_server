@@ -12,7 +12,7 @@ from ..models import (GloveReturnIn, SessionAdvanceIn, SessionConfirmIn,
                       SessionPlayerIn, SessionStartIn)
 from ..services import (alias_player_ids, billing_gate, deny_staff_mutation, get_club, payment_log,
                         wants_web, write_log)
-from ..util import (ceil_minutes, fmt, money, now_iso, split_evenly, uid)
+from ..util import (ceil_minutes, fmt, ist_date, money, now_iso, split_evenly, uid)
 
 router = APIRouter(prefix="/clubs/{club_id}/sessions", tags=["sessions"])
 
@@ -91,6 +91,22 @@ async def start_session(club_id: str, payload: SessionStartIn,
     member_ids = [p["memberId"] for p in players if p.get("memberId")]
     if len(set(member_ids)) != len(member_ids):
         raise HTTPException(400, "Same member can't occupy two seats — add one as Guest")
+    booking = None
+    booking_deposit = 0.0
+    if member_ids:
+        now = now_iso()
+        query = {"clubId": club["id"], "tableId": table["id"], "memberId": {"$in": member_ids},
+                 "status": "upcoming", "startAt": {"$lte": now}, "endAt": {"$gte": now}}
+        if payload.bookingId:
+            query["id"] = payload.bookingId
+        candidate = await db.bookings.find_one(query)
+        if candidate:
+            booking = await db.bookings.find_one_and_update(
+                {"id": candidate["id"], "clubId": club["id"], "status": "upcoming"},
+                {"$set": {"status": "checked_in", "checkedInAt": now,
+                           "checkedInBy": user.get("name", "")}})
+            if booking and booking.get("depositStatus") == "paid":
+                booking_deposit = money(booking.get("depositAmount") or 0)
     if payload.matchMode == "2v2":
         a = [p for p in players if p.get("team") == "A"]
         b = [p for p in players if p.get("team") == "B"]
@@ -122,12 +138,24 @@ async def start_session(club_id: str, payload: SessionStartIn,
         "hourlyRate": hourly, "minCharge": float(table["rate"].get("minCharge") or 0),
         "peak": peak, "matchMode": payload.matchMode,
         "items": [], "itemsTotal": 0, "discount": 0,
-        "advancePaid": money(payload.advancePaid), "notes": payload.notes.strip(),
+        "advancePaid": money(payload.advancePaid + booking_deposit),
+        "bookingId": booking.get("id") if booking else None,
+        "bookingDepositApplied": booking_deposit,
+        "notes": payload.notes.strip(),
         "billingLock": False, "billedBy": None,
     }
     if gloves:
         session["gloves"] = gloves
-    await db.sessions.insert_one(session)
+    try:
+        await db.sessions.insert_one(session)
+    except Exception:
+        if booking:
+            await db.bookings.update_one(
+                {"id": booking["id"], "clubId": club["id"], "status": "checked_in"},
+                {"$set": {"status": "upcoming"},
+                 "$unset": {"checkedInAt": "", "checkedInBy": ""}},
+            )
+        raise
     if table.get("lightEnabled"):
         await db.tables.update_one({"id": table["id"], "clubId": club["id"]},
                                    {"$set": {"lightState": "on", "lightUpdatedAt": now_iso()}})
@@ -561,6 +589,7 @@ async def confirm_session(request: Request, club_id: str, session_id: str, paylo
     s = locked
 
     # --- apply settlements ------------------------------------------------
+    loyalty_by_member = {}
     for line in calc["settlements"]:
         mid = line.get("memberId")
         if not mid:
@@ -572,6 +601,11 @@ async def confirm_session(request: Request, club_id: str, session_id: str, paylo
             ops["dueAmount"] = money(line["duePart"])
         if line["passPart"]:
             ops["passFramesLeft"] = -1
+        if line.get("cashPart", 0) > 0:
+            reward_points = int(float(line["cashPart"]) // 10)
+            if reward_points:
+                ops["loyaltyPoints"] = reward_points
+                loyalty_by_member[mid] = reward_points
         if ops:
             await db.members.update_one({"id": mid, "clubId": club["id"]}, {"$inc": ops})
     # old dues harvested from the losers' cash pool (web bill = frame + old due)
@@ -580,6 +614,11 @@ async def confirm_session(request: Request, club_id: str, session_id: str, paylo
             if paid_now > 0:
                 await db.members.update_one({"id": mid, "clubId": club["id"]},
                                             {"$inc": {"dueAmount": money(-paid_now)}})
+                points = int(float(paid_now) // 10)
+                if points:
+                    await db.members.update_one({"id": mid, "clubId": club["id"]},
+                                                {"$inc": {"loyaltyPoints": points}})
+                    loyalty_by_member[mid] = loyalty_by_member.get(mid, 0) + points
         await db.members.update_many({"clubId": club["id"], "dueAmount": {"$lt": 0}},
                                      {"$set": {"dueAmount": 0}})
     # winner bonus -> winners' wallets
@@ -623,6 +662,10 @@ async def confirm_session(request: Request, club_id: str, session_id: str, paylo
         players_out.append(p2)
     frame = {
         "id": frame_id, "clubId": club["id"], "tableId": s["tableId"],
+        "loyaltyPointsByMember": loyalty_by_member,
+        "invoiceNo": f"RD-{ist_date(now_iso()).replace('-', '')}-{frame_id[-6:].upper()}",
+        "clubName": club.get("name", "Rowdy's Den"),
+        "clubGstin": (club.get("settings") or {}).get("gstin", ""),
         "tableName": s.get("tableName", ""), "sessionId": s["id"],
         "startedAt": s["startedAt"], "endedAt": s["endedAt"],
         "durationMinutes": calc["minutes"], "players": players_out,

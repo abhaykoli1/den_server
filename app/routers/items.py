@@ -226,8 +226,13 @@ async def create_bill(club_id: str, payload: ItemBillIn, user: dict = Depends(cu
     else:
         payments = [{"mode": mode, "amount": total}]
 
+    bill_id = uid("bill")
+    created_at = now_iso()
     bill = {
-        "id": uid("bill"), "clubId": club["id"], "items": lines,
+        "id": bill_id,
+        "invoiceNo": f"RD-{today_ist().replace('-', '')}-{bill_id[-6:].upper()}",
+        "clubGstin": (club.get("settings") or {}).get("gstin", ""),
+        "clubId": club["id"], "items": lines,
         "customerName": customer, "memberId": member["id"] if member else None,
         "memberName": member["name"] if member else None,
         "mode": ("mixed" if mode == "mixed" else mode),
@@ -240,8 +245,10 @@ async def create_bill(club_id: str, payload: ItemBillIn, user: dict = Depends(cu
         "paidAmount": 0.0 if mode == "due" else total,  # web alias (ItemBills/Search)
         "dueAmount": total if mode == "due" else 0.0,   # web alias
         "paid": mode != "due", "status": "paid" if mode != "due" else "unpaid",
-        "createdAt": now_iso(), "paidAt": now_iso() if mode != "due" else None,
-        "updatedAt": now_iso(),
+        "loyaltyPoints": sum(int(money(p["amount"]) // 10) for p in payments
+                              if p.get("mode") != "wallet" and member),
+        "createdAt": created_at, "paidAt": created_at if mode != "due" else None,
+        "updatedAt": created_at,
         "createdBy": user.get("name", ""),
     }
     await db.item_bills.insert_one(bill)
@@ -299,10 +306,12 @@ async def mark_paid(club_id: str, bill_id: str, payload: MarkPaidIn,
     new_paid = money(bill["paidAmount"] + amt)
     new_due = money(outstanding - amt)
     settled = new_due <= 0
+    earned_points = int(amt // 10) if bill.get("memberId") and payload.mode != "wallet" else 0
     bill = await db.item_bills.find_one_and_update(
         {"id": bill_id},
         {"$set": {"paidAmount": new_paid, "dueAmount": new_due,
                   "paid": settled, "status": "paid" if settled else "partial",
+                  "loyaltyPoints": int(bill.get("loyaltyPoints") or 0) + earned_points,
                   "updatedAt": now_iso(),
                   **({"paidAt": now_iso()} if settled else {}),
                   "settledMode": payload.mode}})
@@ -347,6 +356,9 @@ async def delete_bill(club_id: str, bill_id: str, user: dict = Depends(current_u
                                          "$set": {"updatedAt": now_iso()}})
             await db.members.update_many({"clubId": club["id"], "dueAmount": {"$lt": 0}},
                                          {"$set": {"dueAmount": 0}})
+        if int(bill.get("loyaltyPoints") or 0) > 0:
+            await db.members.update_one({"id": bill["memberId"], "clubId": club["id"]},
+                                        {"$inc": {"loyaltyPoints": -int(bill["loyaltyPoints"])}})
     await db.item_bills.delete_one({"id": bill_id})
     await write_log(club["id"], "ADMIN",
                     f"Item bill deleted · {bill['customerName']} · ₹{fmt(bill['amount'])} · stock restored",

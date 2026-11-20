@@ -147,3 +147,23 @@ Items without an image get a coloured emoji tile.
 counter orders, bookings, plan sales, a pending UPI membership request, an
 approved top-up and an upcoming tournament. Ravi has ₹500 in his wallet and no
 dues; Arjun has ₹170 due and 6 frames left on his pass.
+
+## Engagement and booking safeguards
+
+- Booking slots use unique half-hour lock records, preventing simultaneous
+  reservations for the same table interval. Cancelled and elapsed bookings
+  release their locks.
+- Members can join a waitlist for a booked slot. When that exact slot is
+  cancelled, the oldest request is promoted and shown an in-app notice on
+  Bookings. Calendar downloads include 2-hour and 30-minute reminders.
+- Owners configure a cancellation cutoff (default 120 minutes). Two recorded
+  no-shows in 30 days require the member to contact the club before booking
+  again; owners can mark elapsed reservations no-show from the bookings list.
+- Member-paid cash, UPI and card transactions earn one loyalty point per ₹10.
+  Wallet consumption does not earn duplicate points. Frame corrections reverse
+  and recalculate points. Members can save a birthday and opt in or out of club
+  marketing messages in their profile.
+- Members can report a transaction issue; the backend records an owner-visible
+  warning log linked to the original transaction.
+- The owner dashboard adds repeat visits, food attach rate, member app sales,
+  booking demand and waitlist volume, with the metric definitions shown inline.

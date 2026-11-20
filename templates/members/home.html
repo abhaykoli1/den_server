@@ -62,6 +62,7 @@
     <div class="mini">
       {% if member.dueAmount > 0 %}<span class="pill bad">Due {{ member.dueAmount|inr }}</span>{% else %}<span class="pill ok">No dues</span>{% endif %}
       {% if member.passFramesLeft > 0 %}<span class="pill">🎟 {{ member.passFramesLeft }} frames left</span>{% endif %}
+      <span class="pill">⭐ {{ member.loyaltyPoints or 0 }} reward points</span>
       {% if member.membership.active and member.membership.planType == 'monthly' %}<span class="pill">{{ member.membership.tableDiscountPercent }}% off tables · {{ member.membership.daysLeft }}d</span>{% endif %}
       {% if home.pendingRequests %}<span class="pill">⏳ {{ home.pendingRequests|length }} pending</span>{% endif %}
     </div>

@@ -10,8 +10,10 @@
   <form class="card solid mt20" data-profile-form>
     <div class="field"><label>Display name</label><input class="input" name="name" value="{{ member.name }}" maxlength="60" required></div>
     <div class="field mt12"><label>Phone</label><input class="input" name="phone" value="{{ member.phone }}" inputmode="tel" maxlength="20"></div>
+    <div class="field mt12"><label>Birthday (optional)</label><input class="input" name="birthday" type="date" value="{{ member.birthday or '' }}"></div>
+    <label class="row mt12 small" style="align-items:flex-start;gap:10px"><input type="checkbox" name="whatsappMarketingOptIn" {% if member.whatsappMarketingOptIn %}checked{% endif %}><span>Send me club offers and event updates on WhatsApp. I can opt out any time.</span></label>
     <div class="field mt12"><label>Email (sign-in)</label><input class="input" value="{{ email }}" disabled><span class="hint">Ask the counter to change your sign-in email.</span></div>
-    <button class="btn mt16" type="submit" data-busy="Saving…">Save changes</button>
+    <button class="btn mt16" type="submit" data-profile-save data-busy="Saving…">Save changes</button>
   </form>
   <div class="card mt12">
     <div class="h4">Player card</div>

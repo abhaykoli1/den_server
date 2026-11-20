@@ -53,7 +53,7 @@ Delete that file for a fresh start.
 
 ```bash
 python3 scripts/seed_demo.py  # ONCE only — demo club, players, tournaments
-python3 -m pytest tests -q    # 34 tests · 247 checks (billing rules, walls, reports)
+python3 -m pytest -q          # isolated backend readiness and configuration tests
 ```
 
 Demo logins (dev auth): `owner@rowdys.dev` (Raju Bhai) · `master@rowdys.dev`
@@ -76,14 +76,40 @@ rejects demo authentication/database settings. Configure SMTP separately if
 subscription and account emails must be delivered; without SMTP, messages are
 recorded for review in Master Admin.
 
-## Your `.env` (already in place)
+`CORS_ORIGINS` is applied by the API middleware. `/api/health` checks database
+readiness and returns `503` if MongoDB is unavailable; `/api/health/live` is a
+database-independent liveness probe. Production startup fails if required
+indexes cannot be created. Backend tests run in GitHub Actions on pushes and
+pull requests. For the current domains, set
+`CORS_ORIGINS=https://billing.pixelbit.in,https://app.pixelbit.in` in the
+production environment.
 
-- Real Atlas cluster (`MONGODB_URI=mongodb+srv://…rowdysden.xfypy3m…`) + `MONGODB_DB=rowdys_den`
-  — keep the DB name identical to the Vercel env or a different DB opens.
-- Gmail SMTP is wired (`smtp.gmail.com:587` + app password). App password been shared
-  in chat — **rotate it**: Google Account → Security → App Passwords.
-- `AUTH_DEV_MODE=false` locally (prod-like: Google sign-in only). For dev-login testing
-  run with `AUTH_DEV_MODE=true MONGODB_URI=mongomock://demo python3 run.py`.
+## Production backup and restore
+
+Production uses MongoDB Atlas; configure Atlas Cloud Backup for the production
+cluster and choose a retention window that meets the business recovery needs.
+Enable point-in-time recovery when the selected Atlas tier supports it. Verify
+the schedule and retention in Atlas before launch—application startup does not
+create or verify Atlas backup policies.
+
+Run a restore drill into a separate staging cluster before launch and after
+material database changes. Validate `/api/health`, member records, billing
+history, and reports against the restored data. Never use a production restore
+drill target or overwrite the live cluster just to test recovery.
+
+Keep `.env` and all credential-bearing files out of version control. If a
+credential was ever pasted into chat, logs, or a committed file, rotate it and
+update the deployment secret store. The checked-in `.env.example` contains
+placeholders only.
+
+## Payments in the members app
+
+No online payment gateway is integrated yet. Wallet-funded actions are
+validated and recorded by the backend. UPI top-up and membership requests
+remain pending until club staff verify and approve them; do not treat a
+member-entered UTR or payment screenshot as confirmed payment. Add a gateway
+only after choosing a provider and configuring its server-side secrets and
+webhook verification.
 
 ## The rules the tests lock
 
@@ -127,7 +153,7 @@ curl http://localhost:8000/api/health    # {"ok":true,"db":"mongomock","authDevM
 ```
 
 - **CORS** already allows `http://localhost:5173` / `http://127.0.0.1:5173` by default
-  (prod overrides via `CORS_ORIGINS` env, e.g. Vercel domains).
+  (production uses the explicit `CORS_ORIGINS` environment setting).
 - Web app ka API base: ya to `http://localhost:8000/api` direct, ya `VITE_API_URL=/api`
   + Vite proxy (error log se tumhara proxy already `127.0.0.1:8000` pe hai — bas backend ON rakho):
   ```js

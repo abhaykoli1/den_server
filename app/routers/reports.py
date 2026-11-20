@@ -405,3 +405,50 @@ async def utilisation(club_id: str, month: str = "", user: dict = Depends(curren
         "peakHour": peak["hour"] if peak and (peak["minutes"] or peak["frames"]) else None,
         "daysInMonth": days_in_month(ym),
     }
+
+
+@router.get("/engagement")
+async def engagement_report(club_id: str, user: dict = Depends(current_user)):
+    """Owner snapshot for repeat visits, food attachment, dues and demand."""
+    deny_staff_admin(user)
+    club = await get_club(user, club_id)
+    db = await db_mod.get_db()
+    members = await db.members.find({"clubId": club["id"], "active": {"$ne": False}}).to_list(None)
+    frames = await db.frames.find({"clubId": club["id"]}).to_list(None)
+    bills = await db.item_bills.find({"clubId": club["id"]}).to_list(None)
+    bookings = await db.bookings.find({"clubId": club["id"]}).to_list(None)
+    waitlist = await db.table_waitlist.find({"clubId": club["id"], "status": "waiting"}).to_list(None)
+    ym = month_of(today_ist())
+    monthly = [f for f in frames if ist_month(f.get("createdAt", "")) == ym]
+    visits: dict[str, int] = {}
+    for frame in monthly:
+        for player in frame.get("players", []):
+            mid = player.get("memberId")
+            if mid:
+                visits[mid] = visits.get(mid, 0) + 1
+    repeat_visitors = sum(1 for count in visits.values() if count >= 2)
+    attach_frames = sum(1 for frame in monthly if frame.get("items"))
+    cafe_amount = sum(float(b.get("amount") or 0) for b in bills
+                      if b.get("source") == "member_order" and ist_month(b.get("createdAt", "")) == ym)
+    active_frames = len(monthly)
+    due_total = money(sum(float(m.get("dueAmount") or 0) for m in members))
+    upcoming = sum(1 for b in bookings if b.get("status") == "upcoming")
+    return {
+        "month": ym,
+        "repeatMembers": repeat_visitors,
+        "activeMembers": len(visits),
+        "repeatRatePercent": round(repeat_visitors * 100 / len(visits)) if visits else 0,
+        "frames": active_frames,
+        "foodAttachPercent": round(attach_frames * 100 / active_frames) if active_frames else 0,
+        "memberCafeSales": money(cafe_amount),
+        "outstandingDues": due_total,
+        "upcomingBookings": upcoming,
+        "waitingList": len(waitlist),
+        "peakHour": max(range(24), key=lambda h: sum(
+            1 for f in monthly if ist_hour(f.get("startedAt", "")) == h)) if monthly else None,
+        "definitions": {
+            "repeatRatePercent": "Share of members with at least two recorded frames this calendar month.",
+            "foodAttachPercent": "Frames with attached counter items divided by frames this month.",
+            "memberCafeSales": "Member app orders placed this month; counter item sales are excluded.",
+        },
+    }

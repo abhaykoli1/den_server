@@ -50,6 +50,8 @@ class ClubSettingsIn(In):
     taxLabel: Optional[str] = Field(default=None, max_length=30)
     gstin: Optional[str] = Field(default=None, max_length=20)
     isOpen: Optional[bool] = None
+    bookingCancelCutoffMinutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    bookingDepositAmount: Optional[float] = Field(default=None, ge=0, le=100000)
 
 
 class ClubStatusIn(In):
@@ -231,6 +233,7 @@ class SessionStartIn(In):
     advanceMode: Literal["cash", "upi", "card"] = "cash"
     notes: str = Field(default="", max_length=300)
     gloveSeatIndexes: list[int] = Field(default_factory=list)
+    bookingId: Optional[str] = None
 
 
 class SessionConfirmIn(In):
