@@ -196,7 +196,7 @@ async def write_off_member_due(club_id: str, member_id: str,
 @router.post("/{member_id}/payments")
 async def member_payment(club_id: str, member_id: str, payload: MemberPaymentIn,
                          user: dict = Depends(current_user)):
-    """Due Desk collect — part/full, OLD-DUE-FIRST, then PAYMENT log."""
+    """Collect pending due; any overpayment is retained as wallet credit."""
     club = await get_club(user, club_id)
     await billing_gate(user, club)
     db = await db_mod.get_db()
@@ -206,12 +206,15 @@ async def member_payment(club_id: str, member_id: str, payload: MemberPaymentIn,
     due = money(member.get("dueAmount") or 0)
     if due <= 0:
         raise HTTPException(400, f"{member['name']} has no pending due")
-    if payload.amount > due:
-        raise HTTPException(400, f"Payment exceeds the pending due (₹{fmt(due)})")
     amount = money(payload.amount)
-    member = await db.members.find_one_and_update(
-        {"id": member_id}, {"$inc": {"dueAmount": -amount},
-                            "$set": {"updatedAt": now_iso()}})
+    due_paid = money(min(amount, due))
+    wallet_credit = money(max(0.0, amount - due_paid))
+    await db.members.update_one(
+        {"id": member_id, "clubId": club["id"]},
+        {"$inc": {"dueAmount": -due_paid, "walletBalance": wallet_credit},
+         "$set": {"updatedAt": now_iso()}},
+    )
+    member = await db.members.find_one({"id": member_id, "clubId": club["id"]})
     left = money(member.get("dueAmount") or 0)
     if left == 0 and member.get("dueAmount") != 0:
         await db.members.update_one(
@@ -228,7 +231,7 @@ async def member_payment(club_id: str, member_id: str, payload: MemberPaymentIn,
         if line.get("memberId") == member_id
     ))
     unlinked_due = max(0.0, money(due - frame_due))
-    remaining = money(max(0.0, amount - unlinked_due))
+    remaining = money(max(0.0, due_paid - unlinked_due))
     for frame in frames:
         if remaining <= 0:
             break
@@ -264,10 +267,12 @@ async def member_payment(club_id: str, member_id: str, payload: MemberPaymentIn,
         )
     await payment_log(club["id"], "due", amount, payload.mode,
                       f"Due collected · {member['name']} · ₹{fmt(amount)}" +
+                      (f" · ₹{fmt(wallet_credit)} added to wallet" if wallet_credit > 0 else "") +
                       ("" if left == 0 else f" · ₹{fmt(left)} left"),
                       actor=user.get("name", ""), member_id=member_id)
     return {"member": public_member(member),
             "message": f"Due collected · {member['name']} ₹{fmt(amount)}" +
+                       (f" · ₹{fmt(wallet_credit)} added to wallet" if wallet_credit > 0 else "") +
                        ("" if left == 0 else f" · ₹{fmt(left)} left")}
 
 

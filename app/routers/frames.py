@@ -86,14 +86,63 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
     if not frame:
         raise HTTPException(404, "Frame not found")
 
-    winners, losers = resolve_sides(frame["players"], frame.get("matchMode", "solo"),
+    original_players = frame.get("players") or []
+    players_for_billing = original_players
+    if payload.players is not None:
+        original_by_pid = {p.get("pid") or p.get("id"): p for p in original_players}
+        submitted_pids = [player.pid for player in payload.players]
+        if len(submitted_pids) != len(original_players) or set(submitted_pids) != set(original_by_pid):
+            raise HTTPException(400, "Player corrections must include every frame player exactly once")
+
+        member_ids = [player.memberId for player in payload.players if player.memberId]
+        if len(member_ids) != len(set(member_ids)):
+            raise HTTPException(400, "A player cannot be assigned to more than one frame seat")
+        selected_members = {}
+        for member_id in set(member_ids):
+            member = await db.members.find_one({"id": member_id, "clubId": club["id"]})
+            if not member:
+                raise HTTPException(400, "Selected player is not a member of this club")
+            selected_members[member_id] = member
+
+        corrections_by_pid = {correction.pid: correction for correction in payload.players}
+        players_for_billing = []
+        for original in original_players:
+            pid = original.get("pid") or original.get("id")
+            correction = corrections_by_pid[pid]
+            label = correction.label.strip()
+            if not label and not correction.memberId:
+                raise HTTPException(400, "Player name is required")
+            player = dict(original)
+            player["pid"] = pid
+            player["id"] = pid
+            member = selected_members.get(correction.memberId) if correction.memberId else None
+            player["label"] = member["name"] if member else label
+            player["type"] = "member" if member else "guest"
+            if member:
+                player["memberId"] = member["id"]
+            else:
+                player.pop("memberId", None)
+            players_for_billing.append(player)
+
+    players_changed = any(
+        (before.get("label"), before.get("type"), before.get("memberId"))
+        != (after.get("label"), after.get("type"), after.get("memberId"))
+        for before, after in zip(original_players, players_for_billing)
+    )
+    winners, losers = resolve_sides(players_for_billing, frame.get("matchMode", "solo"),
                                     payload.winners, payload.winningTeam)
     old_winners = list(frame.get("winners") or [])
-    if set(payload.winners) == set(frame.get("winnersPids") or []) and not payload.winningTeam:
+    if frame.get("matchMode", "solo") == "2v2":
+        same_winning_side = payload.winningTeam == frame.get("winningTeam")
+    else:
+        old_winner_pids = frame.get("winnersPids") or frame.get("winnerPlayerIds") or []
+        same_winning_side = set(payload.winners) == set(old_winner_pids)
+    if not players_changed and same_winning_side:
         raise HTTPException(400, "That's the same winner — nothing to correct")
 
     # 1) reverse everything the old bill did
     await reverse_frame(db, frame)
+    frame["players"] = players_for_billing
 
     # 2) fresh member docs post-reversal
     member_ids = {p.get("memberId") for p in frame["players"] if p.get("memberId")}
@@ -106,7 +155,14 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
     # 3) rebuild a session-shaped doc with the ORIGINAL economics
     use_pass = payload.usePass
     if use_pass is None:
-        use_pass = [p["memberId"] for p in frame.get("passApplied", [])]
+        old_pass_members = {
+            entry.get("pid"): entry.get("memberId")
+            for entry in frame.get("passApplied", [])
+        }
+        use_pass = [
+            p["memberId"] for p in frame["players"]
+            if p.get("memberId") and old_pass_members.get(p.get("pid")) == p.get("memberId")
+        ]
     pseudo = {
         "startedAt": frame["startedAt"], "endedAt": frame["endedAt"],
         "hourlyRate": frame.get("hourlyRate", 0), "minCharge": frame.get("minCharge", 0),
@@ -192,6 +248,7 @@ async def correct_winners(club_id: str, frame_id: str, payload: WinnersPatchIn,
         players_out.append(p2)
     update = {
         "players": players_out,
+        "winningTeam": payload.winningTeam if frame.get("matchMode") == "2v2" else frame.get("winningTeam"),
         "winners": [w["label"] for w in winners],
         "winnersPids": [w["pid"] for w in winners],
         "losers": [l["label"] for l in losers],

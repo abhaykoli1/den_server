@@ -69,6 +69,8 @@ class TableRateIn(In):
     hourlyRate: float = Field(ge=0, le=100000)
     billingMode: Literal["hourly", "per_frame", "per_game", "flat"] = "hourly"
     ratesByPlayers: Optional[dict] = None          # {"2": 240, "4": 300}
+    extraPlayerRateEnabled: bool = False
+    extraPlayerRatePerMinute: float = Field(default=0, ge=0, le=100000)
     minCharge: Optional[float] = Field(default=0, ge=0, le=100000)
     peakHourlyRate: Optional[float] = Field(default=None, ge=0, le=100000)
     peakStartHour: Optional[int] = Field(default=None, ge=0, le=23)
@@ -91,9 +93,10 @@ class TableIn(In):
         """Web flat body bhejta hai: {name, hourlyRate, ratesByPlayers, …, glovePrice}
         — nested `rate` me normalize kar do (Flutter nested bhejti hai)."""
         if isinstance(data, dict) and "rate" not in data and "hourlyRate" in data:
-            data["rate"] = {k: data.get(k) for k in (
-                "hourlyRate", "ratesByPlayers", "minCharge", "peakHourlyRate",
-                "peakStartHour", "peakEndHour", "glovePrice", "billingMode")}
+            data["rate"] = {k: data[k] for k in (
+                "hourlyRate", "ratesByPlayers", "extraPlayerRateEnabled",
+                "extraPlayerRatePerMinute", "minCharge", "peakHourlyRate",
+                "peakStartHour", "peakEndHour", "glovePrice", "billingMode") if k in data}
         return data
 
 
@@ -111,9 +114,10 @@ class TablePatchIn(In):
     def _flat_rate(cls, data):
         """Web PATCH bhi flat bhejti hai (peakHourlyRate: null = peak off)."""
         if isinstance(data, dict) and "rate" not in data and "hourlyRate" in data:
-            data["rate"] = {k: data.get(k) for k in (
-                "hourlyRate", "ratesByPlayers", "minCharge", "peakHourlyRate",
-                "peakStartHour", "peakEndHour", "glovePrice", "billingMode")}
+            data["rate"] = {k: data[k] for k in (
+                "hourlyRate", "ratesByPlayers", "extraPlayerRateEnabled",
+                "extraPlayerRatePerMinute", "minCharge", "peakHourlyRate",
+                "peakStartHour", "peakEndHour", "glovePrice", "billingMode") if k in data}
         return data
 
 
@@ -223,6 +227,7 @@ class SessionPlayerIn(In):
     type: Literal["member", "guest"] = "guest"
     memberId: Optional[str] = None
     team: Optional[Literal["A", "B"]] = None
+    addToPlayers: bool = False
 
 
 class SessionStartIn(In):
@@ -330,12 +335,19 @@ class GloveReturnIn(In):
 
 
 # --------------------------------------------------------------------- frames
+class FramePlayerCorrectionIn(In):
+    pid: str = Field(min_length=1, max_length=100)
+    label: str = Field(min_length=1, max_length=80)
+    memberId: Optional[str] = None
+
+
 class WinnersPatchIn(In):
     winners: list[str] = Field(default_factory=list)
     winningTeam: Optional[Literal["A", "B"]] = None
     usePass: Optional[list[str]] = None
     note: str = Field(default="", max_length=200)
     winnerPlayerIds: Optional[list[str]] = None  # web alias
+    players: Optional[list[FramePlayerCorrectionIn]] = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def _web_winner_alias(self):

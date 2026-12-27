@@ -71,22 +71,58 @@ async def start_session(club_id: str, payload: SessionStartIn,
         raise HTTPException(400, f"{table['name']} is already live")
     members_map = {}
     players = []
+    add_guest_names = any(p.type == "guest" and p.addToPlayers for p in payload.players)
+    active_members = (
+        await db.members.find({"clubId": club["id"], "active": {"$ne": False}}).to_list(None)
+        if add_guest_names else []
+    )
+    members_by_name = {}
+    for member in active_members:
+        key = member.get("name", "").strip().casefold()
+        if key:
+            members_by_name.setdefault(key, []).append(member)
+    used_member_ids = set()
+    new_members = []
     for seat, p in enumerate(payload.players):
         pid = uid("p")
-        player = {"pid": pid, "id": pid,  # id = web alias (React p.id padhti hai)
-                  "seat": seat, "label": p.label.strip(),
-                  "type": p.type, "isWinner": False}
-        if p.team:
-            player["team"] = p.team
+        label = p.label.strip()
+        member = None
         if p.type == "member":
             if not p.memberId:
                 raise HTTPException(400, f"Seat {seat + 1}: pick the member")
             member = await db.members.find_one({"id": p.memberId, "clubId": club["id"]})
             if not member:
                 raise HTTPException(404, f"Member not found for seat {seat + 1}")
+        elif p.addToPlayers and label:
+            name_key = label.casefold()
+            member = next(
+                (candidate for candidate in members_by_name.get(name_key, [])
+                 if candidate["id"] not in used_member_ids),
+                None,
+            )
+            if not member:
+                now = now_iso()
+                member = {
+                    "id": uid("m"), "clubId": club["id"], "name": label,
+                    "phone": "", "email": "", "type": "regular",
+                    "walletBalance": 0.0, "dueAmount": 0.0, "passFramesLeft": 0,
+                    "planId": None, "planName": None, "planType": None,
+                    "planExpiresAt": None, "tableDiscountPercent": None,
+                    "active": True, "notes": "", "createdAt": now, "updatedAt": now,
+                }
+                new_members.append(member)
+                members_by_name.setdefault(name_key, []).append(member)
+        player = {
+            "pid": pid, "id": pid,  # id = web alias (React p.id padhti hai)
+            "seat": seat, "label": member["name"] if member else label,
+            "type": "member" if member else p.type, "isWinner": False,
+        }
+        if p.team:
+            player["team"] = p.team
+        if member:
             player["memberId"] = member["id"]
-            player["label"] = member["name"]
             members_map[member["id"]] = member
+            used_member_ids.add(member["id"])
         players.append(player)
     member_ids = [p["memberId"] for p in players if p.get("memberId")]
     if len(set(member_ids)) != len(member_ids):
@@ -147,6 +183,8 @@ async def start_session(club_id: str, payload: SessionStartIn,
     if gloves:
         session["gloves"] = gloves
     try:
+        for member in new_members:
+            await db.members.insert_one(member)
         await db.sessions.insert_one(session)
     except Exception:
         if booking:
@@ -434,7 +472,21 @@ async def patch_session(club_id: str, session_id: str, payload: SessionPatchIn,
                 else:
                     p2.pop("memberId", None)
             new_players.append(p2)
+        used_member_ids = set()
+        for player in new_players:
+            member_id = player.get("memberId")
+            if member_id and member_id in used_member_ids:
+                raise HTTPException(400, "Same member can't occupy two seats — add one as Guest")
+            if member_id:
+                used_member_ids.add(member_id)
         updates["players"] = new_players
+        gloves = list(s.get("gloves") or [])
+        labels_by_pid = {player.get("pid"): player.get("label", "") for player in new_players}
+        for glove in gloves:
+            if glove.get("playerId") in player_updates:
+                glove["label"] = labels_by_pid.get(glove.get("playerId"), glove.get("label", ""))
+        if gloves:
+            updates["gloves"] = gloves
 
     if updates:
         s = await db.sessions.find_one_and_update({"id": session_id}, {"$set": updates})

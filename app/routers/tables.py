@@ -1,4 +1,4 @@
-"""Tables CRUD + toggle-active, with peak-pricing and glove-price fields."""
+"""Tables CRUD + toggle-active, with peak, extra-player and glove pricing."""
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import db as db_mod
@@ -15,6 +15,8 @@ def _rate_dict(rate) -> dict:
         "hourlyRate": float(rate.hourlyRate),
         "billingMode": rate.billingMode,
         "ratesByPlayers": {str(k): float(v) for k, v in (rate.ratesByPlayers or {}).items()},
+        "extraPlayerRateEnabled": rate.extraPlayerRateEnabled,
+        "extraPlayerRatePerMinute": float(rate.extraPlayerRatePerMinute or 0),
         "minCharge": float(rate.minCharge or 0),
         "glovePrice": float(rate.glovePrice or 0),
     }

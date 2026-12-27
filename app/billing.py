@@ -27,17 +27,26 @@ def peak_active(start_h, end_h, at_iso) -> bool:
 
 
 def resolve_hourly(rate: dict, player_count: int, at_iso=None):
-    """(hourlyRate, isPeak). Peak window overrides per-player rates."""
+    """(hourlyRate, isPeak). Extra-player pricing adds to the selected base rate."""
     at_iso = at_iso or now_iso()
     ph = rate.get("peakHourlyRate")
     if ph:
         if peak_active(rate.get("peakStartHour"), rate.get("peakEndHour"), at_iso):
-            return float(ph), True
-    rbp = rate.get("ratesByPlayers") or {}
-    keyed = rbp.get(str(player_count))
-    if keyed:
-        return float(keyed), False
-    return float(rate.get("hourlyRate", 0)), False
+            hourly, is_peak = float(ph), True
+        else:
+            hourly, is_peak = float(rate.get("hourlyRate", 0)), False
+    else:
+        hourly, is_peak = float(rate.get("hourlyRate", 0)), False
+
+    extra_enabled = rate.get("extraPlayerRateEnabled", False)
+    if extra_enabled:
+        extra_players = max(0, player_count - 2)
+        hourly += extra_players * float(rate.get("extraPlayerRatePerMinute", 0)) * 60
+    elif not is_peak:
+        keyed = (rate.get("ratesByPlayers") or {}).get(str(player_count))
+        if keyed:
+            hourly = float(keyed)
+    return hourly, is_peak
 
 
 def table_amount(hourly: float, minutes: int, min_charge: float) -> float:
